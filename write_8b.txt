@@ -1,0 +1,318 @@
+library IEEE;
+use IEEE.STD_LOGIC_1164.ALL;
+use IEEE.NUMERIC_STD.ALL;
+
+library work;
+use work.ds18s20_pkg.all;
+
+entity write_8b is
+    Port ( 
+         reset_n          : in std_logic;
+         one_wire_in      : in std_logic;
+         activate_write   : in std_logic;
+                      
+         rx_word          : out std_logic_vector(7 downto 0);
+         new_word_rdy     : out std_logic;
+         write_detected   : out std_logic;
+         flag_error_write : out std_logic
+       );
+end write_8b;
+
+-------------------------------------------------------------------------------
+architecture Behavioral of write_8b is
+
+   
+   signal bit_counter : integer range 0 to 8;
+   signal word        : std_logic_vector(7 downto 0); -- rx shift register
+   signal new_bit_0   : std_logic; -- new '0' value detected
+   signal new_bit_1   : std_logic; -- new '1' value detected
+   signal new_write   : std_logic; -- new write detected
+   
+   signal t_start_bit     : time := 0 ns; -- start of the activation
+   signal t_duration_bit  : time := 0 ns; -- activation duration
+   
+   signal t_start     : time := 0 ns; -- start of the activation
+   signal t_duration  : time := 0 ns; -- activation duration
+   
+   signal t_start_interslot    : time := 0 ns; -- start of bit interslot
+   signal t_duration_interslot : time := 0 ns; -- bit interslot duration
+   
+   signal error_timing_bit       : std_logic;
+   signal error_interslot_bit    : std_logic;
+   signal error_write_whitout_en : std_logic;
+
+begin
+
+-------------------------------------------------------------------------------
+-- détection évènement sur 1-wire et calcul durée impulsion
+process 
+   begin  
+      t_start_bit    <= 0 ns;
+      t_duration_bit <= 0 ns;
+
+      wait until (reset_n'event or activate_write'event); 
+      
+      if (reset_n = '1' or activate_write = '1') then 
+         -- détection activation de la ligne
+         loop
+            wait until (one_wire_in = '0' or reset_n = '0' or activate_write = '0'); 
+            t_start_bit <= now; -- marquage timing évènement
+            exit when (reset_n = '0' or activate_write = '0');
+            
+            -- détection désactivation de la ligne
+            wait until (one_wire_in'event or reset_n'event or activate_write = '0'); 
+            t_duration_bit <= now - t_start_bit; -- calcul durée activation
+            exit when (reset_n = '0' or activate_write = '0');
+         end loop;
+      end if;
+     
+end process;
+
+
+-- détection écriture '0' / '1'
+process (reset_n, activate_write, t_duration_bit, one_wire_in)
+   begin  
+      if reset_n = '0' then         
+         new_bit_0        <= '0';
+         new_bit_1        <= '0';
+         error_timing_bit <= '0';
+         new_write        <= '0';
+         
+      elsif (activate_write = '1') then -- activation uniquement sur autorisation du bloc protocol
+          
+          -- identification valeur du bit ou erreur
+          if (t_duration_bit = 0 ps) then -- temps 0: initialisation système: pas de génération d'erreur
+             error_timing_bit <= '0';
+             new_bit_0        <= '0';
+             new_bit_1        <= '0';
+             new_write        <= '0'; -- écriture d'un bit non détectée
+             
+          elsif (t_duration_bit >= C_RESET_PULSE) then -- T>=480µs: il s'agit d'un Init et non d'une erreur d'écriture
+             error_timing_bit <= '1';
+             new_bit_0        <= '0';
+             new_bit_1        <= '0';
+             new_write        <= '0'; -- écriture d'un bit non détectée
+          elsif (t_duration_bit > C_BIT0_MAX) then -- T>120µs: erreur
+             error_timing_bit <= '1';
+             new_bit_0        <= '0';
+             new_bit_1        <= '0';
+             new_write        <= '0'; -- écriture d'un bit non détectée
+             report "WRITE_FUNC: bit timing error - ERROR !!! ERROR !!! (bit timing =" &  time'image(t_duration_bit) & ")" severity note;
+             
+          elsif (t_duration_bit >= C_BIT0_MIN and t_duration_bit <= C_BIT0_MAX) then -- 60µs =< T <= 120µs : bit 0
+             error_timing_bit <= '0';
+             new_bit_0        <= '1';
+             new_bit_1        <= '0';
+             new_write        <= '1'; -- écriture d'un bit détectée
+             
+          elsif (t_duration_bit > C_BIT1_MAX and t_duration_bit < C_BIT0_MIN) then -- 15µs < T < 60µs : erreur
+             error_timing_bit <= '1';
+             new_bit_0        <= '0';
+             new_bit_1        <= '0';
+             new_write        <= '0'; -- écriture d'un bit non détectée
+             report "WRITE_FUNC: bit timing error - ERROR !!! ERROR !!! (bit timing =" &  time'image(t_duration_bit) & ")" severity note;
+             
+          elsif (t_duration_bit >= C_BIT1_MIN and t_duration_bit <= C_BIT1_MAX) then -- 1µs =< T <= 15µs : bit 1
+             error_timing_bit <= '0';
+             new_bit_1        <= '1';
+             new_bit_0        <= '0';
+             new_write        <= '1'; -- écriture d'un bit détectée
+          else
+             error_timing_bit <= '1'; -- T < 1µs: erreur
+             new_write        <= '0'; -- écriture d'un bit non détectée
+             report "WRITE_FUNC: bit timing error - ERROR !!! ERROR !!! (bit timing =" &  time'image(t_duration_bit) & ")" severity note;
+          end if;
+          
+        
+          if (one_wire_in'event and one_wire_in = '0') then -- détection nouveau frond descendant
+             new_write        <= '0';
+             new_bit_0        <= '0';
+             new_bit_1        <= '0';
+          end if;
+       
+        
+        
+     else
+         new_bit_0        <= '0';
+         new_bit_1        <= '0';
+         error_timing_bit <= '0';
+         new_write        <= '0';
+      end if;
+end process;
+
+-- stockage registre à décalage
+process
+begin  
+   if (reset_n = '0') then         
+      rx_word      <= (others => '0');
+      word         <= (others => '0');
+      new_word_rdy <= '0';
+      wait until (reset_n = '1'); -- attente fin du reset
+       
+   elsif (activate_write = '0') then -- désactivation de la fonction write
+     bit_counter <= 0;
+     wait until (activate_write = '1' or reset_n = '0'); -- attente activation bloc écriture
+       
+   else -- fonction write activée
+       
+
+         loop
+            wait until ((new_write'event and new_write = '1') or reset_n = '0' or activate_write = '0');
+            exit when (reset_n = '0' or activate_write = '0');
+            wait for 1 ps;
+            
+            if (error_interslot_bit = '1') then -- erreur interslot, on conserve le mot précédent
+              exit;
+            elsif (new_bit_0 = '1') then -- stockage valeur '0'
+               new_word_rdy      <= '0';
+               word(bit_counter) <= '0';
+               bit_counter       <= bit_counter + 1;
+            elsif (new_bit_1 = '1') then -- stockage valeur '1'
+               new_word_rdy      <= '0';
+               word(bit_counter) <= '1';
+               bit_counter       <= bit_counter + 1;
+            end if;
+            wait for 1 ps;
+            if (bit_counter = 8) then
+               bit_counter  <= 0;
+               rx_word      <= word;
+               new_word_rdy <= '1';
+               exit;
+            end if;
+            
+         end loop;
+      
+       
+   end if;
+end process;
+
+
+-- détection fin d'un bit et calcul durée de l'interslot
+process 
+   begin  
+           
+     if (reset_n = '0') then -- reset actif
+       
+        t_start_interslot    <= 0 ns;
+        t_duration_interslot <= 0 ns;
+        error_interslot_bit  <= '0';
+        wait until (reset_n = '1'); -- attente fin du reset
+        
+     elsif (activate_write = '0') then -- bloc désactivé
+        t_start_interslot    <= 0 ns;
+        t_duration_interslot <= 0 ns;
+        wait until (activate_write = '1'); -- attente activation bloc écriture
+        error_interslot_bit  <= '0'; -- réinitialiation de l'erreur au début de l'activation
+     end if;
+     
+      -- détection et calcul interslot
+      -- attente 1er évènement sur la ligne ou reset/désactivation
+       wait until (one_wire_in'event or reset_n = '0' or activate_write = '0'); 
+       wait for 0 ns;
+       
+       if (reset_n = '0' or activate_write = '0') then -- détection reset ou désactivation
+          wait for 0 ns;
+       else -- détection 1er front descendant
+          t_start_interslot <= now; -- marquage début évènement
+     
+           loop
+              -- attente prochain front descendant sur la ligne ou reset/désactivation
+               wait until ((one_wire_in'event and one_wire_in = '0') or reset_n = '0' or activate_write = '0'); 
+                wait for 0 ns;
+                -- sortie de boucle si reset ou désactivation de la fonction
+                exit when (reset_n = '0' or activate_write = '0');
+              
+                if (one_wire_in = '0') then -- début d'un bit (front descendant)
+                   t_duration_interslot <= now - t_start_interslot; -- calcul durée interslot
+                   wait for 0 ns;
+             if (t_duration_interslot < C_BIT0_MIN + C_INTER_WRITE_SLOT) then 
+                error_interslot_bit <= '1';
+                report "WRITE_FUNC: bit interslot error - ERROR !!! ERROR !!! (bit interslot =" &  time'image(t_duration_interslot) & ")" severity note;
+             else
+                error_interslot_bit <= '0';
+             end if;
+             wait for 0 ns;
+
+             t_start_interslot <= now; -- marquage début nouvel évènement
+             
+                else -- fin d'un bit (front montant)
+                   wait for 0 ns;
+                end if;
+
+            end loop;
+      end if;
+     
+end process;
+
+
+-- Gestion du flag d'errerr write:
+--  * activation quand détaction d'une erreur sur un bit ou un interslot 
+--  * reste actif une fois erreur detectée 
+--  * réinitialisé lors nouveau cycle d'écriture
+process 
+   begin  
+           
+     if (reset_n = '0') then -- reset actif
+       
+        flag_error_write  <= '0';
+        wait until (reset_n = '1'); -- attente fin du reset
+        
+     elsif (activate_write = '0') then -- bloc désactivé
+
+        wait until (activate_write = '1'); -- attente activation bloc écriture
+        wait for 0 ns;
+        flag_error_write  <= '0'; -- réinitialiation de l'erreur au début de l'activation
+        
+        loop
+           wait until ((error_timing_bit'event) or (error_interslot_bit'event) or reset_n = '0' or activate_write = '0'); 
+           wait for 0 ns;
+           -- sortie de boucle si reset ou désactivation de la fonction
+           exit when (reset_n = '0' or activate_write = '0');
+           if (error_timing_bit = '1' or error_interslot_bit = '1') then
+              flag_error_write  <= '1';
+           end if;
+        end loop;
+     end if;
+end process;
+
+
+-- détection de write sans activation de la fonction
+process 
+   begin  
+      t_start    <= 0 ns;
+      t_duration <= 0 ns;
+      error_write_whitout_en <= '0';
+
+      wait until (reset_n'event); 
+      
+      if (reset_n = '1') then 
+         -- détection activation de la ligne
+         loop
+            wait until (one_wire_in = '0' or reset_n = '0' ); 
+            t_start <= now; -- marquage timing évènement
+            exit when (reset_n = '0');
+            error_write_whitout_en <= '0';
+            
+            -- détection désactivation de la ligne
+            wait until (one_wire_in'event or reset_n'event); 
+            t_duration <= now - t_start; -- calcul durée activation
+            exit when (reset_n = '0');
+            
+            if (activate_write = '0') then -- fonction désactivée
+            
+               -- écriture valide d'un '0' ou d'un '1' --> erreur
+               if (   (t_duration > C_BIT1_MAX and t_duration < C_BIT0_MIN) 
+                   or (t_duration >= C_BIT0_MIN and t_duration <= C_BIT0_MAX)) then 
+                  error_write_whitout_en <= '1';
+               end if;
+            end if;
+         end loop;
+      end if;
+     
+end process;
+
+-- outputs
+
+write_detected   <= new_write or error_write_whitout_en; -- détection écriture autorisée + non autorisé
+
+end Behavioral;

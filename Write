@@ -1,0 +1,111 @@
+library IEEE;
+use IEEE.STD_LOGIC_1164.ALL;
+
+entity Write is
+    Port (
+        clk100            : IN  STD_LOGIC;
+        Reset_sync_clk100 : IN  STD_LOGIC;
+        clken_1us         : IN  STD_LOGIC;
+        enable_write      : IN  STD_LOGIC;  -- impulsion pour démarrer l'écriture d'un bit
+        data_bit          : IN  STD_LOGIC;  -- le bit à écrire ('0' ou '1')
+        write_done        : OUT STD_LOGIC;  -- '1' pendant un cycle clk100 quand c'est fini
+        onewire_out_clk100: OUT STD_LOGIC
+    );
+end Write;
+
+architecture Behavioral of Write is
+
+type state_type is (IDLE,LATCH, FORCE_ZERO, IMPULSION_UN, RELACHE_UN, INTER_SLOT, DONE);
+
+signal current_state : state_type ;
+signal compteur      : integer range 0 to 127;
+signal bit_latch     : STD_LOGIC ; -- on verrouille data_bit au départ pour pas se faire surprendre
+
+begin
+
+    process(Reset_sync_clk100, clk100)
+    begin
+        if Reset_sync_clk100 = '1' then
+            current_state      <= IDLE;
+            compteur           <= 0;
+            bit_latch          <= '0';
+            write_done         <= '0';
+            onewire_out_clk100 <= '1';
+
+        elsif rising_edge(clk100) then
+            case current_state is
+
+                -- On attend qu'on nous demande d'écrire un bit
+                when IDLE =>
+                    compteur            <= 0;
+                    write_done          <= '0';
+                    onewire_out_clk100  <= '1';
+                    bit_latch           <= data_bit;
+                    if enable_write = '1' then
+                        current_state       <= LATCH;
+                    end if;
+                when LATCH =>
+                    if bit_latch = '0' then
+                         current_state <= FORCE_ZERO;
+                    elsif bit_latch = '1' then
+                         current_state <= IMPULSION_UN;
+                    end if;
+                -- Écriture d'un '0' : on tire le bus pendant 59 µs
+                when FORCE_ZERO =>
+                    onewire_out_clk100 <= '0';
+                    if clken_1us = '1' then
+                        if compteur < 59 then
+                            compteur <= compteur + 1;
+                        else
+                            compteur      <= 0;
+                            current_state <= INTER_SLOT;
+                        end if;
+                    end if;
+
+                -- Début écriture d'un '1' : on tire le bus 3 µs (< 15 µs, le slave lit '1')
+                when IMPULSION_UN =>
+                    onewire_out_clk100 <= '0';
+                    if clken_1us = '1' then
+                        if compteur < 9 then
+                            compteur <= compteur + 1;
+                        else
+                            compteur      <= 0;
+                            current_state <= RELACHE_UN;
+                        end if;
+                    end if;
+
+                -- On relâche le bus pendant 56 µs (3 + 56 = 59 µs, symétrique avec le '0')
+                when RELACHE_UN =>
+                    onewire_out_clk100 <= '1';
+                    if clken_1us = '1' then
+                        if compteur < 56 then
+                            compteur <= compteur + 1;
+                        else
+                            compteur      <= 0;
+                            current_state <= INTER_SLOT;
+                        end if;
+                    end if;
+
+                -- Inter-slot : on laisse le bus tranquille 2 µs avant le prochain bit
+                when INTER_SLOT =>
+                    onewire_out_clk100 <= '1';
+                    if clken_1us = '1' then
+                        if compteur < 1 then
+                            compteur <= compteur + 1;
+                        else
+                            compteur      <= 0;
+                            current_state <= DONE;
+                        end if;
+                    end if;
+
+                -- Bit écrit avec succès, on signale pendant un cycle puis on repasse en IDLE
+                when DONE =>
+                    write_done    <= '1';
+                    current_state <= IDLE;
+                  when others => current_state <= IDLE;
+
+            end case;
+        end if;
+    end process;
+
+end Behavioral;

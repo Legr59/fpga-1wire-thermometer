@@ -1,0 +1,217 @@
+library IEEE;
+use IEEE.STD_LOGIC_1164.ALL;
+use IEEE.NUMERIC_STD.ALL;
+
+library STD;
+use STD.textio.all;
+
+library work;
+use work.ds18s20_pkg.all;
+
+
+entity top_level_emu_ds12s20 is
+  port (
+        -- RESET
+        reset_n      : in  std_logic;
+      
+        -- 1 WIRE LANE INTERFACE
+        one_wire_in  : in  std_logic;
+        one_wire_out : out std_logic;
+        
+        -- ERROR FLAGS
+        flag_error_no_init  : out std_logic;
+        flag_error_init     : out std_logic;
+        flag_error_write    : out std_logic;
+        flag_error_rom      : out std_logic;
+        flag_error_ram_44   : out std_logic;
+        flag_error_ram_wait : out std_logic;
+        flag_error_ram_be   : out std_logic;
+        flag_error_read     : out std_logic;
+        rom_command         : out std_logic_vector(7 downto 0);
+        ram_command         : out std_logic_vector(7 downto 0);
+        
+        -- TEMPERATURE
+        temp_reg       : in std_logic_vector(8 downto 0);
+      
+        --TIMING
+        INIT_ANSWER    : in time;
+        PRESENCE_PULSE : in time;
+      
+        -- ERROR GENERATION
+        no_answer_to_init : in std_logic
+        );
+end top_level_emu_ds12s20;
+
+architecture Behavioral of top_level_emu_ds12s20 is
+-------------------------------------------------------------------------------
+-- Components
+-------------------------------------------------------------------------------
+component protocol
+   port (
+        reset_n            : in std_logic;
+        one_wire_in        : in std_logic;
+        init_detected      : in std_logic;
+        end_init_detected  : in std_logic;
+        rx_word            : in std_logic_vector(7 downto 0);
+        new_word_rdy       : in std_logic;
+        write_detected     : in std_logic;
+        end_read_temp      : in std_logic;
+        flag_error_read    : in std_logic;
+        
+        activate_write     : out std_logic;
+        activate_read      : out std_logic;
+        rom_command        : out std_logic_vector(7 downto 0);
+        ram_command        : out std_logic_vector(7 downto 0);
+        flag_error_no_init : out std_logic;
+        flag_error_rom     : out std_logic;
+        flag_error_ram_44  : out std_logic;
+        flag_error_ram_be  : out std_logic;
+        flag_error_ram_wait: out std_logic
+        );
+end component;
+
+component init
+   port (
+        reset_n           : in std_logic;
+        one_wire_in       : in std_logic;
+        no_answer_to_init : in std_logic;
+        INIT_ANSWER       : in time;
+        PRESENCE_PULSE    : in time;
+        
+        init_detected     : out std_logic;
+        end_init_detected : out std_logic;
+        one_wire_out      : out std_logic;
+        flag_error_init   : out std_logic
+        );
+end component;
+
+ component write_8b
+    Port ( 
+         reset_n          : in std_logic;
+         one_wire_in      : in std_logic;
+         activate_write   : in std_logic;
+                      
+         rx_word          : out std_logic_vector(7 downto 0);
+         new_word_rdy     : out std_logic;
+         write_detected   : out std_logic;
+         flag_error_write : out std_logic
+       );
+ end component;
+
+ component read_temp
+   port(
+         reset_n          : in std_logic;
+         one_wire_in      : in std_logic;
+         activate_read    : in std_logic;
+         temp_reg         : in std_logic_vector(8 downto 0);
+         
+         one_wire_out     : out std_logic;
+         end_read_temp    : out std_logic;
+         flag_error_read  : out std_logic
+       );
+ end component;
+
+
+-------------------------------------------------------------------------------
+-- Signals
+-------------------------------------------------------------------------------
+signal activate_write   : std_logic;                    -- write function activation
+signal write_detected   : std_logic;                    -- write flag
+signal new_word_rdy     : std_logic;                    -- Received word flag
+signal rx_word          : std_logic_vector(7 downto 0); -- Received word register
+
+signal activate_read    : std_logic; -- read function activation
+signal end_read_temp    : std_logic; -- end of read
+signal s_flag_error_read: std_logic; -- 
+
+
+signal init_one_wire_out : std_logic; -- 1-wire output from Init function
+signal read_one_wire_out : std_logic; -- 1-wire output from Read function
+
+signal init_detected     : std_logic; -- Initialization Command detected
+signal end_init_detected : std_logic; -- End of Initialization Phase
+  
+begin
+-------------------------------------------------------------------------------
+-- Instantiation
+-------------------------------------------------------------------------------
+  PROTOCOL_FUNC : protocol port map (
+                                     reset_n             => reset_n, 
+                                     one_wire_in         => one_wire_in, 
+                                     init_detected       => init_detected, 
+                                     end_init_detected   => end_init_detected, 
+                                     rx_word             => rx_word, 
+                                     new_word_rdy        => new_word_rdy, 
+                                     write_detected      => write_detected, 
+                                     end_read_temp       => end_read_temp, 
+                                     flag_error_read     => s_flag_error_read,
+                                     activate_write      => activate_write,
+                                     activate_read       => activate_read,
+                                     rom_command         => rom_command,
+                                     ram_command         => ram_command,
+                                     flag_error_no_init  => flag_error_no_init,
+                                     flag_error_rom      => flag_error_rom,
+                                     flag_error_ram_44   => flag_error_ram_44,
+                                     flag_error_ram_be   => flag_error_ram_be,
+                                     flag_error_ram_wait => flag_error_ram_wait
+                                     );
+
+
+  INIT_FUNC : init port map (
+                             reset_n           => reset_n,
+                             one_wire_in       => one_wire_in,
+                             no_answer_to_init => no_answer_to_init,
+                             INIT_ANSWER       => INIT_ANSWER,
+                             PRESENCE_PULSE    => PRESENCE_PULSE,
+                             init_detected     => init_detected,
+                             end_init_detected => end_init_detected,
+                             one_wire_out      => init_one_wire_out,
+                             flag_error_init   => flag_error_init  
+                             );
+                      
+  WRITE_FUNC : write_8b port map (
+                                  reset_n          => reset_n,
+                                  one_wire_in      => one_wire_in,
+                                  activate_write   => activate_write,
+                                  rx_word          => rx_word,
+                                  new_word_rdy     => new_word_rdy,
+                                  write_detected   => write_detected,
+                                  flag_error_write => flag_error_write
+                                 );
+
+
+  READ_TEMP_FUNC : read_temp port map (
+                                       reset_n         => reset_n,
+                                       one_wire_in     => one_wire_in,
+                                       activate_read   => activate_read,
+                                       temp_reg        => temp_reg,
+                                       one_wire_out    => read_one_wire_out,
+                                       end_read_temp   => end_read_temp,
+                                       flag_error_read => s_flag_error_read
+                                       );
+
+
+-------------------------------------------------------------------------------
+-- Parameters check
+-------------------------------------------------------------------------------
+process
+   begin
+      wait until (reset_n'event or INIT_ANSWER'event or PRESENCE_PULSE'event); 
+      if (INIT_ANSWER < 1 us or INIT_ANSWER > 70 us) then
+         report "Requirement N7_EMU_DS18S20_0063 is note respected - KO KO" severity note;
+         report "!!!!!!!!!!!!!! ERREUR PARAMETRAGE DE LA VALEUR 'INIT_ANSWER' !!!!!!!!!!!!!!" severity failure;
+      end if;
+      if (PRESENCE_PULSE < 1 us or PRESENCE_PULSE > 430 us) then
+         report "Requirement N7_EMU_DS18S20_0065 is note respected - KO KO" severity note;
+         report "!!!!!!!!!!!!!! ERREUR PARAMETRAGE DE LA VALEUR 'PRESENCE_PULSE' !!!!!!!!!!!!!!" severity failure;
+      end if;
+end process;
+
+-------------------------------------------------------------------------------
+-- OUTPUTS
+-------------------------------------------------------------------------------
+
+one_wire_out <= '0' when (init_one_wire_out = '0' or read_one_wire_out = '0') else 'Z';
+flag_error_read <= s_flag_error_read;
+  
+end Behavioral;

@@ -1,0 +1,177 @@
+library IEEE;
+use IEEE.STD_LOGIC_1164.ALL;
+use IEEE.NUMERIC_STD.ALL;
+
+library work;
+use work.ds18s20_pkg.all;
+
+entity read_temp is
+    Port ( 
+         reset_n          : in std_logic;
+         one_wire_in      : in std_logic;
+         activate_read    : in std_logic;
+         temp_reg         : in std_logic_vector(8 downto 0);
+         
+         one_wire_out     : out std_logic;
+         end_read_temp    : out std_logic;
+         flag_error_read  : out std_logic
+       );
+end read_temp;
+
+-------------------------------------------------------------------------------
+architecture Behavioral of read_temp is
+
+	signal bit_counter : integer range 0 to 9;
+   
+   signal t_start     : time := 0 ns; -- start of the activation
+   signal t_duration  : time := 0 ns; -- activation duration
+   
+   signal t_start_interslot    : time := 0 ns; -- start of bit interslot
+   signal t_duration_interslot : time := 0 ns; -- bit interslot duration
+   
+   signal new_request_detected_with_min_interslot : std_logic := '0';
+
+begin
+
+				 
+-------------------------------------------------------------------------------
+
+process 
+   begin  
+      t_start         <= 0 ns;
+      t_duration      <= 0 ns;
+      bit_counter     <= 0;
+      flag_error_read <= '0';
+      one_wire_out    <= '1';
+      end_read_temp   <= '0';
+      new_request_detected_with_min_interslot <= '0';
+      
+      wait until (reset_n'event); 
+
+      loop 
+         -- fin du reset
+         if (reset_n = '1') then
+            wait until (activate_read'event or reset_n'event); 
+            exit when (reset_n = '0');
+            wait for 0 ns;
+            -- activation de la fonction read
+            if ( activate_read = '1') then 
+               end_read_temp   <= '0'; -- réinitialisation en cas de nouvelle lecture
+               bit_counter     <= 0;
+               t_start         <= 0 ns;
+               t_duration      <= 0 ns;
+               new_request_detected_with_min_interslot <= '0';
+               wait for 0 ns;
+               loop
+                  wait for 0 ns;
+                  t_start <= now; -- marquage timing évènement phase de lecture température
+                  wait for 0 ns;
+                  if (new_request_detected_with_min_interslot = '0') then -- si pas de requête détectée sur la durée min de l'interslot entre 2 bits
+                     -- détection requête de lecture par le master ou reset
+                     wait until (one_wire_in = '0' or reset_n = '0' or activate_read = '0') for C_READ_MAX_REQUEST_TIME + 1 ps; 
+                     t_duration <= now - t_start; -- calcul durée attente de la requête
+                  end if;
+                  wait for 0 ns;
+                  exit when (reset_n = '0' or activate_read = '0'); -- sortie si reset ou désactivation
+                  
+                  -- Vérification durée avant 1ère requête
+                  if (t_duration > C_READ_MAX_REQUEST_TIME) then
+                     flag_error_read <= '1';
+                     report "READ_FUNC: TIMEOUT - No Read request received - ERROR !!! ERROR !!! " severity note;
+                     exit;
+                  else
+                     flag_error_read <= '0';
+                  end if;
+                  wait for 0 ns;
+               
+
+                  t_start <= now; -- marquage timing évènement début du slot de lecture
+                  wait for 0 ns;
+                  
+                  wait until (one_wire_in'event) for C_READ_REQUEST_PULSE_TIME; -- attente temps minimum du pulse master
+                  
+                  wait for 0 ns;
+                  
+                  loop -- attente d'une requête valide
+                     if (one_wire_in = '0') then -- pulse trop court, on reste dans la boucle
+                        flag_error_read <= '1';
+                        report "READ_FUNC: Pulse request duration not respected - ERROR !!! ERROR !!! " severity note;
+                     else 
+                        flag_error_read <= '0';
+                        exit; -- pulse OK, on sort de la boucle
+                     end if;
+                     wait until (one_wire_in'event); -- attente relâchement ligne
+                     wait until (one_wire_in'event and one_wire_in = '0'); -- attente début de requête potentielle
+                     wait until (one_wire_in'event) for C_READ_REQUEST_PULSE_TIME; -- attente temps minimum du pulse master
+                  end loop;
+              
+                  wait for 0 ns;
+                  
+                  new_request_detected_with_min_interslot <= '0';
+                  
+                  -- positionnement du bit à émettre
+                  if (temp_reg(bit_counter) = '0') then -- bit '0'
+                     one_wire_out <= '0'; -- maintien de la ligne à '0'
+                     wait for C_READ_HOLD_TIME;
+                     one_wire_out <= '1'; -- relâchement ligne '1'
+                     bit_counter <= bit_counter + 1;
+                     
+                  else -- bit '1'
+                     one_wire_out <= '1'; -- relâchement ligne '1' immédiatement
+                     wait for C_READ_HOLD_TIME;
+                     bit_counter <= bit_counter + 1;
+                  end if;
+                  wait for 0 ns;
+                  
+                  wait until (one_wire_in = '0' or reset_n = '0' or activate_read = '0') for ((C_READ_SLOT + C_INTER_READ_SLOT) - (C_READ_REQUEST_PULSE_TIME + C_READ_HOLD_TIME));
+                  t_duration <= now - t_start; -- calcul durée attente de la requête
+                  wait for 0 ns;
+                  exit when (reset_n = '0' or activate_read = '0'); -- sortie si reset ou désactivation
+                  
+                  
+                  
+                  if (t_duration = (C_READ_SLOT + C_INTER_READ_SLOT)) then
+                     flag_error_read <= '0';
+                  else
+                     flag_error_read <= '1';
+                     report "READ_FUNC: Read Interslot timing not respected - ERROR !!! ERROR !!! " severity note;
+                     exit;
+                     
+                  end if;
+                  wait for 0 ns;
+                  
+                  if (bit_counter = 9) then -- tous les bits ont été émis
+                     end_read_temp <= '1'; -- fin de lecture
+                     new_request_detected_with_min_interslot <= '0';
+                     --wait for 10 ns;
+                     exit;
+                  else 
+                     if (one_wire_in = '0') then -- cas où la nouvelle requête arrive exactement sur la durée de l'interslot minimum
+                        new_request_detected_with_min_interslot <= '1';
+                        wait for 0 ns;
+                     else
+                        new_request_detected_with_min_interslot <= '0';
+                        wait for 0 ns;
+                     end if;
+
+                  end if;
+         
+               end loop;
+               wait for 0 ns;
+            
+            else
+               wait for 10 ns;
+               end_read_temp <= '0'; -- désactivation du signal lorsque la fonction est désactivée (évite qu'il reste bloqué actif après une lecture complète)
+            end if;
+            
+         else
+            wait for 0 ns;
+            exit ;
+         end if;
+         
+      end loop;
+
+     
+end process;
+
+end Behavioral;

@@ -1,0 +1,107 @@
+library IEEE;
+use IEEE.STD_LOGIC_1164.ALL;
+
+entity Read is
+    Port (
+        clk100            : IN  STD_LOGIC;
+        Reset_sync_clk100 : IN  STD_LOGIC;
+        clken_1us         : IN  STD_LOGIC;
+        enable_read       : IN  STD_LOGIC;  -- impulsion pour démarrer la lecture d'un bit
+        onewire_in_clk100 : IN  STD_LOGIC;  -- bus lu après synchronisation
+        read_done         : OUT STD_LOGIC;  -- '1' pendant un cycle clk100 quand c'est fini
+        data_bit_out      : OUT STD_LOGIC;  -- le bit lu, stable jusqu'au prochain IDLE
+        onewire_out_clk100: OUT STD_LOGIC
+    );
+end Read;
+
+architecture Behavioral of Read is
+
+type state_type is (IDLE, INIT_SLOT, ATTENTE_ECHANTILLON, FIN_SLOT, INTER_SLOT, DONE);
+
+signal current_state : state_type := IDLE;
+signal compteur      : integer range 0 to 63 := 0;
+
+begin
+
+    process(Reset_sync_clk100, clk100)
+    begin
+        if Reset_sync_clk100 = '1' then
+            current_state      <= IDLE;
+            compteur           <= 0;
+            read_done          <= '0';
+            data_bit_out       <= '0';
+            onewire_out_clk100 <= '1';
+
+        elsif rising_edge(clk100) then
+            case current_state is
+
+                -- On attend la demande de lecture
+                when IDLE =>
+                    compteur           <= 0;
+                    read_done          <= '0';
+                    onewire_out_clk100 <= '1';
+                    if enable_read = '1' then
+                        current_state <= INIT_SLOT;
+                    end if;
+
+                -- On tire le bus à '0' pendant 2 µs pour initier le slot
+                when INIT_SLOT =>
+                    onewire_out_clk100 <= '0';
+                    if clken_1us = '1' then
+                        if compteur < 1 then
+                            compteur <= compteur + 1;
+                        else
+                            compteur      <= 0;
+                            current_state <= ATTENTE_ECHANTILLON;
+                        end if;
+                    end if;
+
+                -- On relâche le bus et on attend t=12 µs depuis le début du slot
+                -- Le slave a posé son bit sur le bus, on l'échantillonne au dernier coup
+                when ATTENTE_ECHANTILLON =>
+                    onewire_out_clk100 <= '1';
+                    if clken_1us = '1' then
+                        if compteur < 9 then
+                            compteur <= compteur + 1;
+                        else
+                            -- t=12 µs : on lit le bus maintenant
+                            data_bit_out  <= onewire_in_clk100;
+                            compteur      <= 0;
+                            current_state <= FIN_SLOT;
+                        end if;
+                    end if;
+
+                -- On laisse passer le reste du slot (48 µs) avant de toucher à nouveau le bus
+                when FIN_SLOT =>
+                    onewire_out_clk100 <= '1';
+                    if clken_1us = '1' then
+                        if compteur < 47 then
+                            compteur <= compteur + 1;
+                        else
+                            compteur      <= 0;
+                            current_state <= INTER_SLOT;
+                        end if;
+                    end if;
+
+                -- Inter-slot : 2 µs de repos
+                when INTER_SLOT =>
+                    onewire_out_clk100 <= '1';
+                    if clken_1us = '1' then
+                        if compteur < 1 then
+                            compteur <= compteur + 1;
+                        else
+                            compteur      <= 0;
+                            current_state <= DONE;
+                        end if;
+                    end if;
+
+                -- Bit lu, on signale pendant un cycle puis retour en IDLE
+                when DONE =>
+                    read_done     <= '1';
+                    current_state <= IDLE;
+
+            end case;
+        end if;
+    end process;
+
+end Behavioral;

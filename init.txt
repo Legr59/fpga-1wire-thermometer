@@ -1,0 +1,173 @@
+library IEEE;
+use IEEE.STD_LOGIC_1164.ALL;
+use IEEE.NUMERIC_STD.ALL;
+
+library STD;
+use STD.textio.all;
+
+library work;
+use work.ds18s20_pkg.all;
+
+entity init is
+    Port (
+         reset_n           : in std_logic;
+         one_wire_in       : in std_logic;
+         no_answer_to_init : in std_logic;
+         INIT_ANSWER       : in time;
+         PRESENCE_PULSE    : in time;
+         
+         init_detected     : out std_logic;
+         end_init_detected : out std_logic;
+         one_wire_out      : out std_logic;
+         flag_error_init   : out std_logic
+         );
+end init;
+
+-------------------------------------------------------------------------------
+architecture Behavioral of init is
+
+   -- Possible states of the FSM
+   type init_state_type is (IDLE, PULSE, DS18S20_WAIT, DS18S20_ANSWER, WAIT_END_WINDOW);
+   signal init_state: init_state_type := IDLE;
+   
+   signal s_one_wire     : std_logic := '1';
+   signal t_start_pulse  : time;
+   signal t_end_pulse    : time;
+   signal t_start_window : time;
+   signal t_end_window   : time;
+
+begin
+
+
+-------------------------------------------------------------------------------
+process 
+
+   -- Procédure d'écriture de texte (inspirée de tb_TRIGGER)
+   procedure write_text (s : string) is
+      variable c_line : line;
+   begin
+      write(c_line, s);
+      writeline(output, c_line ); 
+   end procedure write_text;
+
+
+
+   begin
+      
+      if (reset_n = '0') then
+         init_state        <= IDLE;
+         init_detected     <= '0';
+         end_init_detected <= '0';
+         s_one_wire        <= '1';
+         flag_error_init   <= '0';
+         wait until reset_n'event;
+      else
+      
+          case init_state is
+         
+             when IDLE =>
+                init_detected     <= '0';
+                end_init_detected <= '0';
+                -- wait until falling_edge(one_wire_in); -- attente détection début de pulse
+                wait until one_wire_in'event; -- attente détection début de pulse
+                t_start_pulse <= now;
+                init_state    <= PULSE;
+                wait for 0 ns;
+                 
+              when PULSE =>
+                 
+                 wait until one_wire_in'event; -- attente détection fin de pulse avec timeout
+                 t_end_pulse <= now;
+                 wait for 0 ns;
+                 
+                 if((t_end_pulse-t_start_pulse ) = 1 ms) then -- timeout atteint
+                    flag_error_init <= '1';
+                    init_state      <= IDLE;
+                    wait for 0 ns;
+                    
+                 elsif ((t_end_pulse-t_start_pulse ) <= 120 us) then -- on considère que ce n'est pas un init mais une autre fonction
+                    init_state      <= IDLE;
+                    wait for 0 ns;
+                  
+                 elsif ((t_end_pulse-t_start_pulse ) > 120 us and (t_end_pulse-t_start_pulse ) < C_RESET_PULSE) then -- INIT Trop court
+                    flag_error_init <= '1';
+                    write_text("INIT_FUNC: Initialization Pulse to short - ERROR !!! ERROR !!! ");
+                    init_state      <= IDLE;
+                    wait for 0 ns;
+                    
+                 else
+                    init_detected   <= '1';
+                    flag_error_init <= '0';
+                    write_text("  ");
+                    write_text("INIT_FUNC: Initialization Pulse detected ");
+                    init_state      <= DS18S20_WAIT;
+                    wait for 0 ns;
+                 
+                 end if;
+             
+           
+             when DS18S20_WAIT    =>
+                t_start_window <= now;
+                wait for 0 ns;
+                wait for INIT_ANSWER; -- attente avant réponse sur l'INIT
+                
+                if (no_answer_to_init = '0') then
+                   init_state <= DS18S20_ANSWER;
+                   wait for 0 ns;
+                else                              -- inhibition de la réponse
+                   write_text("INIT_FUNC: No Presence Pulse sent ");
+                   init_state <= WAIT_END_WINDOW;
+                   wait for 0 ns;
+                end if;
+          
+             when DS18S20_ANSWER  =>
+                write_text("INIT_FUNC: Presence Pulse activation ");
+                s_one_wire      <= '0';
+                wait for 0 ns;
+                wait for PRESENCE_PULSE; -- attente fin du pulse
+                s_one_wire      <= '1';
+                init_state <= WAIT_END_WINDOW;
+                wait for 0 ns;
+          
+             when WAIT_END_WINDOW =>
+                if (no_answer_to_init = '1') then -- Temps PRESENCE_PULSE non écoulé
+                  wait until one_wire_in'event for (C_MASTER_RX - INIT_ANSWER); -- Attente fin de fenêtre ou activation externe
+                else
+                  -- wait until falling_edge(one_wire_in)  for (C_MASTER_RX - INIT_ANSWER - PRESENCE_PULSE); -- Attente fin de fenêtre ou activation externe
+                  wait until one_wire_in'event for (C_MASTER_RX - INIT_ANSWER - PRESENCE_PULSE); -- Attente fin de fenêtre ou activation externe
+                end if;
+                init_detected   <= '0'; -- désactivation du flag car potentiel nouvel init
+                t_end_window  <= now;
+                wait for 0 ns;
+                
+                if ((t_end_window - t_start_window) = C_MASTER_RX) then -- cas nominal fermeture fenêtre sans activation inattendue
+                   if (no_answer_to_init = '0') then
+                      end_init_detected <= '1'; -- Fin de la phase d'INIT sans erreur
+                   else
+                      end_init_detected <= '0'; -- INIT non terminé en mode sans réponse du DS18S20
+                   end if;
+                   init_state        <= IDLE;
+                   wait for 0 ns;
+                   
+                else --Erreur: détection d'une activation avant la fin de la fenêtre. Vérification si nouvel INIT
+                   flag_error_init <= '1';
+                   write_text("INIT_FUNC: RX Window not respected - ERROR !!! ERROR !!! ");
+                   t_start_pulse   <= now;
+                   init_state      <= PULSE;
+                   wait for 0 ns;
+                end if;
+
+
+        end case;      
+      end if;   
+end process;
+            
+
+
+-------------------------------------------------------------------------------
+-- OUTPUTS
+-------------------------------------------------------------------------------
+
+one_wire_out <= '1' when (no_answer_to_init = '1' )else s_one_wire; -- answer is inhibited when no_answer_to_init is active
+
+end Behavioral;

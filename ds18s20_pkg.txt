@@ -1,0 +1,45 @@
+-- filepath: casani_pkg.vhd
+-- Définition des constantes globales du design CASANI
+library ieee;
+use ieee.std_logic_1164.all;
+use ieee.numeric_std.all;
+
+package ds18s20_pkg is
+
+    -- INIT PHASE CONSTANTS
+    constant C_RESET_PULSE        : time := 480 us; -- Durée minimum du reset pulse du master
+    constant C_MASTER_RX          : time := 480 us; -- Durée minimum de la fenêtre de réponse à l'INIT
+    
+	 constant C_INIT_ANSWER_MIN    : time :=  15 us; -- Durée minimum avant réponse du DS18S20
+    constant C_INIT_ANSWER_TYP    : time :=  30 us; -- Durée typique avant réponse du DS18S20
+    constant C_INIT_ANSWER_MAX    : time :=  60 us; -- Durée maximum avant réponse du DS18S20
+	
+	 constant C_PRESENCE_PULSE_MIN : time :=  60 us; -- Durée minimum pulse réponse du DS18S20
+    constant C_PRESENCE_PULSE_TYP : time := 100 us; -- Durée typique pulse réponse du DS18S20
+    constant C_PRESENCE_PULSE_MAX : time := 240 us; -- Durée maximum pulse réponse du DS18S20
+   
+    -- PROTOCOL CONSTANTS
+    constant C_TIME_800MS       : time := 800 us; -- Durée conversion T° 
+
+    constant C_ROM_SKIP_COMMAND : std_logic_vector(7 downto 0) := x"CC";
+    constant C_RAM_X44_COMMAND  : std_logic_vector(7 downto 0) := x"44";
+    constant C_RAM_XBE_COMMAND  : std_logic_vector(7 downto 0) := x"BE";
+	
+	-- WRITE TIMING CONSTANT
+    constant C_BIT0_MIN : time :=  60 us; -- Durée minimum pulse bit = '0'
+    constant C_BIT0_MAX : time := 120 us; -- Durée minimum pulse bit = '0'
+	 constant C_BIT1_MIN : time :=   1 us; -- Durée minimum pulse bit = '1'
+    constant C_BIT1_MAX : time :=  15 us; -- Durée minimum pulse bit = '1'
+	
+    constant C_WRITE_SLOT       : time := 60 us; -- Durée slot d'écriture
+    constant C_INTER_WRITE_SLOT : time :=  1 us; -- Durée minimum entre 2 slots d'écriture
+
+	-- READING TIMING CONSTANT
+   ----  !!!!!! A METTRE A JOUR !!!!!!
+    constant C_READ_MAX_REQUEST_TIME   : time := 500 us; -- Durée max d'attente de la requête
+    constant C_READ_REQUEST_PULSE_TIME : time :=   1 us; -- Durée minimum requete lecture
+    constant C_READ_HOLD_TIME          : time :=  15 us; -- Durée minimum requete lecture
+    constant C_READ_SLOT               : time :=  60 us; -- Durée minimum slot de lecture
+    constant C_INTER_READ_SLOT         : time :=   1 us; -- Durée minimum entre 2 slots lecture
+    
+ end package ds18s20_pkg;

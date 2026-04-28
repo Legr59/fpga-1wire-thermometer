@@ -1,0 +1,76 @@
+library IEEE;
+use IEEE.STD_LOGIC_1164.ALL;
+
+
+entity Write_control is
+    Port(
+    clk100 :            IN  STD_LOGIC;
+    Reset_sync_clk100 : IN  STD_LOGIC;
+    Octet_in :          IN  STD_LOGIC_VECTOR (7 downto 0);
+    Write_bit_DONE :    IN  STD_LOGIC;
+    start_write_octet : IN STD_LOGIC;
+    bit_to_write :      OUT STD_LOGIC;
+    start_write_bit :   OUT STD_LOGIC;
+    Write_octet_DONE :  OUT STD_LOGIC
+    );
+end Write_control;
+
+architecture Behavioral of Write_control is
+type state_type is (IDLE, WRITING, BIT_EVOLUTION, DONE);
+
+signal current_state : state_type ;
+signal sig_octet : STD_LOGIC_VECTOR (7 downto 0);
+signal current_bit : integer range 0 to 7;
+begin
+
+process(clk100, Reset_sync_clk100)
+    begin
+    if Reset_sync_clk100 = '1' then
+        current_state       <=  IDLE;
+        sig_octet           <=  "00000000";
+        current_bit         <=  0;
+        bit_to_write        <=  '0';     
+        start_write_bit     <=  '0';  
+        Write_octet_DONE    <=  '0';   
+    elsif rising_edge(clk100) then
+        case current_state is 
+        
+            WHEN IDLE =>
+                current_bit         <= 0;
+                sig_octet           <= "00000000";
+                Write_octet_DONE    <= '0';
+                start_write_bit     <= '0';
+                if start_write_octet = '1' then
+                    sig_octet       <= Octet_in;
+                    current_state   <=  WRITING; 
+                end if;
+
+            WHEN WRITING =>
+                bit_to_write    <= sig_octet(current_bit);
+                start_write_bit <= '1';
+               
+                current_state   <= BIT_EVOLUTION;
+                
+            WHEN BIT_EVOLUTION =>
+                start_write_bit <='0';
+                if Write_bit_DONE ='1' then
+                    if current_bit >= 7 then
+                        current_state <= DONE ;
+                    else
+                        current_bit   <= current_bit + 1;
+                        current_state <= WRITING;
+                    end if;
+                end if;
+
+                
+             WHEN DONE =>
+                Write_octet_DONE <= '1';
+                current_state    <= IDLE;
+             WHEN others =>
+                current_state <= IDLE;     
+         end case;
+    end if;
+    
+end process;
+
+end Behavioral;

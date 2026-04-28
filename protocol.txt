@@ -1,0 +1,273 @@
+library IEEE;
+use IEEE.STD_LOGIC_1164.ALL;
+use IEEE.NUMERIC_STD.ALL;
+
+library STD;
+use STD.textio.all;
+
+library work;
+use work.ds18s20_pkg.all;
+
+entity protocol is
+    Port (
+         reset_n            : in std_logic;
+         one_wire_in        : in std_logic;
+         init_detected      : in std_logic;
+         end_init_detected  : in std_logic;
+         rx_word            : in std_logic_vector(7 downto 0);
+         new_word_rdy       : in std_logic;
+         write_detected     : in std_logic;
+         end_read_temp      : in std_logic;
+         flag_error_read    : in std_logic;
+                          
+         activate_write     : out std_logic;
+         activate_read      : out std_logic;
+         rom_command        : out std_logic_vector(7 downto 0);
+         ram_command        : out std_logic_vector(7 downto 0);
+         flag_error_no_init : out std_logic;
+         flag_error_rom     : out std_logic;
+         flag_error_ram_44  : out std_logic;
+         flag_error_ram_be  : out std_logic;
+         flag_error_ram_wait: out std_logic
+         );
+end protocol;
+
+-------------------------------------------------------------------------------
+architecture Behavioral of protocol is
+
+   -- Possible states of the FSM
+   type T_PROTOCOL_STATE is (IDLE, INIT, WRITE_ROM, WRITE_RAM_x44, WAIT_800MS, WRITE_RAM_xBE, READ_TEMP);
+   signal protocol_state: T_PROTOCOL_STATE := IDLE;
+   
+   signal start_cnt_800ms : std_logic;
+   signal end_cnt_800ms  : std_logic;
+
+begin
+
+
+-------------------------------------------------------------------------------
+process(reset_n, init_detected, end_init_detected, write_detected, new_word_rdy, rx_word, end_cnt_800ms, one_wire_in, end_read_temp) 
+
+   -- Procédure d'écriture de texte (inspirée de tb_TRIGGER)
+   procedure write_text (s : string) is
+      variable c_line : line;
+   begin
+      write(c_line, s);
+      writeline(output, c_line ); 
+   end procedure write_text;
+
+
+
+   begin
+      
+      if (reset_n = '0') then
+         protocol_state      <= IDLE;
+         activate_write      <= '0';
+         activate_read       <= '0';
+         flag_error_no_init  <= '0';
+         flag_error_rom      <= '0';
+         flag_error_ram_44   <= '0';
+         flag_error_ram_be   <= '0';
+         flag_error_ram_wait <= '0';
+         start_cnt_800ms     <= '0';
+         rom_command         <= (others => '0');
+         ram_command         <= (others => '0');
+        
+      else
+      
+          case protocol_state is
+         
+             when IDLE =>
+                protocol_state <= INIT;
+                activate_write      <= '0';
+                activate_read       <= '0';
+                flag_error_no_init  <= '0';
+                flag_error_rom      <= '0';
+                flag_error_ram_44   <= '0';
+                flag_error_ram_be   <= '0';
+                flag_error_ram_wait <= '0';
+                start_cnt_800ms     <= '0';
+                rom_command         <= (others => '0');
+                ram_command         <= (others => '0');
+
+                 
+             when INIT =>
+                start_cnt_800ms <= '0';
+                write_text(" ");
+                write_text("PROTOCOL_FUNC: Waiting for INIT ");
+                if (end_init_detected = '1') then -- fin de l'init détecté (après réponse DS18S20)
+                   flag_error_no_init <= '0'; -- désactivation potentielle erreur précédente
+                   activate_write     <= '1'; -- activation bloc écriture
+                   protocol_state     <= WRITE_ROM;
+                   write_text("PROTOCOL_FUNC: INIT detected");
+                elsif (write_detected = '1') then -- écriture sans INIT
+                   flag_error_no_init <= '1'; -- activation erreur
+                   write_text("  ");
+                   write_text("PROTOCOL_FUNC: No INIT detected - ERROR !!! ERROR !!!");
+                   rom_command         <= (others => '0');
+                   ram_command         <= (others => '0');
+                end if;
+           
+             when WRITE_ROM    =>
+                write_text(" ");
+                write_text("PROTOCOL_FUNC: Waiting for WRITE ROM ");
+                if (new_word_rdy'event and new_word_rdy = '1')then
+                   write_text("PROTOCOL_FUNC: WRITE ROM DETECTED");
+                   rom_command <= rx_word; -- copie du mot reçu
+                   
+                   if(rx_word = C_ROM_SKIP_COMMAND) then
+                      write_text("PROTOCOL_FUNC: SKIP ROM Command detected");
+                      flag_error_rom <= '0'; -- desactivation flag d'erreur (si erreur précédente)
+                      protocol_state <= WRITE_RAM_x44;
+                   else
+                      write_text("PROTOCOL_FUNC: SKIP ROM Command not detected - ERROR !!! ERROR !!!");
+                     flag_error_rom <= '1'; -- activation flag d'erreur
+                     activate_write <= '0'; -- désactivation bloc écriture
+                     protocol_state <= INIT; -- retour attente INIT
+                   end if;
+                   
+                elsif (init_detected = '1') then --pas d'écriture mais INIT détecté
+                  flag_error_rom <= '1'; -- activation flag d'erreur
+                  write_text( " ");
+                  write_text( "PROTOCOL_FUNC: INIT detected during SKIP ROM Command ");
+                  protocol_state <= INIT; -- retour attente INIT
+                  activate_write <= '0';  -- désactivation bloc écriture 
+                end if;
+
+          
+          when WRITE_RAM_x44  =>
+             write_text("   ");
+             write_text("PROTOCOL_FUNC: Waiting for WRITE RAM word x44");
+                if (new_word_rdy'event and new_word_rdy = '1')then
+                   write_text("PROTOCOL_FUNC: WRITE RAM DETECTED");
+                   ram_command <= rx_word; -- copie du mot reçu
+               
+                   if(rx_word = C_RAM_X44_COMMAND) then
+                      write_text("PROTOCOL_FUNC: Write RAM word x44 received");
+                      flag_error_ram_44 <= '0'; -- desactivation flag d'erreur (si erreur précédente)
+                      protocol_state    <= WAIT_800MS;
+                      start_cnt_800ms   <= '1';
+                   else
+                     write_text("PROTOCOL_FUNC: Write RAM word x44 not received - ERROR !!! ERROR !!!");
+                     flag_error_ram_44 <= '1'; -- activation flag d'erreur
+                     activate_write    <= '0'; -- désactivation bloc écriture
+                     protocol_state    <= INIT; -- retour attente INIT
+                  end if;
+                  
+               elsif (init_detected = '1') then --pas d'écriture mais INIT détecté
+                  flag_error_ram_44 <= '1'; -- activation flag d'erreur
+                  write_text( " ");
+                  write_text( "PROTOCOL_FUNC: INIT detected during WRITE_RAM_x44 Command ");
+                  protocol_state <= INIT; -- retour attente INIT
+                  activate_write <= '0';  -- désactivation bloc écriture
+               end if;
+          
+          when WAIT_800MS =>
+             write_text("  ");
+             write_text("PROTOCOL_FUNC: Attente Conversion T° (800ms)");
+             if (end_cnt_800ms = '1') then
+               write_text("PROTOCOL_FUNC: Fin Conversion T°");
+               flag_error_ram_wait <= '0'; -- desactivation flag d'erreur (si erreur précédente)
+               start_cnt_800ms <= '0';
+               protocol_state      <= WRITE_RAM_xBE;
+            elsif (one_wire_in = '0') then
+               write_text("PROTOCOL_FUNC: Attente Conversion T° interrompue - ERROR !!! ERROR !!!");
+               flag_error_ram_wait <= '1';
+               activate_write <= '0'; -- désactivation bloc écriture
+               protocol_state <= INIT;
+            end if;
+          
+          
+          when WRITE_RAM_xBE =>
+            start_cnt_800ms <= '0';
+            write_text("   ");
+            write_text("PROTOCOL_FUNC: Waiting for WRITE RAM word xBE");
+            if (new_word_rdy'event and new_word_rdy = '1')then
+               write_text("PROTOCOL_FUNC: WRITE RAM DETECTED");
+               ram_command <= rx_word; -- copie du mot reçu
+               
+               if(rx_word = C_RAM_XBE_COMMAND) then
+                  write_text("PROTOCOL_FUNC: Write RAM word xBE received");
+                  flag_error_ram_be <= '0'; -- desactivation flag d'erreur (si erreur précédente)
+                  activate_write    <= '0'; -- désactivation bloc écriture
+                  protocol_state    <= READ_TEMP;
+               else
+                  write_text("PROTOCOL_FUNC: Write RAM word xBE not received - ERROR !!! ERROR !!!");
+                  flag_error_ram_be <= '1'; -- activation flag d'erreur
+                  activate_write <= '0'; -- désactivation bloc écriture
+                  protocol_state    <= INIT; -- retour attente INIT
+               end if;
+            elsif (init_detected = '1') then --pas d'écriture mais INIT détecté
+                flag_error_ram_be <= '1'; -- activation flag d'erreur
+                write_text( " ");
+                write_text( "PROTOCOL_FUNC: INIT detected during WRITE_RAM_xBE  ");
+                protocol_state <= INIT; -- retour attente INIT
+                activate_write  <= '0';  -- désactivation bloc écriture
+            end if;
+
+            
+           when READ_TEMP =>
+             
+             if (end_read_temp = '1') then
+
+                if (flag_error_read = '0') then
+                   write_text("  ");
+                   write_text("PROTOCOL_FUNC: lecture T° terminée");
+                   activate_read <= '0'; -- désactivation bloc lecture
+                   protocol_state <= INIT; -- retour attente INIT
+                else
+                   write_text( "PROTOCOL_FUNC: Error during T° read - ERROR !!! ERROR !!! ");
+                   activate_read <= '0'; -- désactivation bloc lecture
+                   protocol_state <= INIT; -- retour attente INIT
+                end if;
+                
+             elsif (init_detected = '1') then --si pas de lecture mais un INIT
+                write_text( " ");
+                write_text( "PROTOCOL_FUNC: INIT detected during Temperature read  ");
+                protocol_state <= INIT; -- retour attente INIT
+                activate_read  <= '0';  -- désactivation bloc lecture
+                
+                if (flag_error_read = '1') then
+                   write_text( "PROTOCOL_FUNC: Error during T° read - ERROR !!! ERROR !!! ");
+                end if;
+                
+             
+             else
+                activate_read <= '1'; -- activation de la fonction de lecture
+                write_text("PROTOCOL_FUNC: Attente lecture T°");
+             end if;
+          
+        end case;      
+      end if;   
+            
+end process;
+
+
+-- check des 800ms d'inactivité durant la conversion de T°
+process
+   begin
+   wait for 0 ns;
+   if (reset_n = '0' or start_cnt_800ms = '0') then
+      end_cnt_800ms <= '0';
+   end if;
+   wait until start_cnt_800ms'event;
+   while (start_cnt_800ms = '1') loop
+      wait until (one_wire_in = '0') for C_TIME_800MS;
+     if (one_wire_in = '1') then -- la ligne n'a pas été activée pdt C_TIME_800MS
+        end_cnt_800ms <= '1';
+     else
+        end_cnt_800ms <= '0';
+     end if;
+     wait for 10 ns;
+   end loop;
+   
+
+end process;
+   
+   
+
+-------------------------------------------------------------------------------
+-- OUTPUTS
+-------------------------------------------------------------------------------
+
+end Behavioral;

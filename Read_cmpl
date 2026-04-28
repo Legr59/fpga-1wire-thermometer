@@ -1,0 +1,124 @@
+library IEEE;
+use IEEE.STD_LOGIC_1164.ALL;
+
+entity Read is
+    Port (
+        clk100             : IN  STD_LOGIC;
+        Reset_sync_clk100  : IN  STD_LOGIC;
+        clken_1us          : IN  STD_LOGIC;
+        enable_read        : IN  STD_LOGIC;   -- impulsion pour démarrer la lecture des 9 bits
+        onewire_in_clk100  : IN  STD_LOGIC;   -- bus lu après synchronisation
+        read_done          : OUT STD_LOGIC;   -- '1' pendant un cycle clk100 quand tous les bits sont lus
+        data_out           : OUT STD_LOGIC_VECTOR(8 downto 0);  -- 9 bits lus, LSB first (bit 0 = 1er reçu)
+        onewire_out_clk100 : OUT STD_LOGIC
+    );
+end Read;
+
+architecture Behavioral of Read is
+
+type state_type is (IDLE, INIT_SLOT, ATTENTE_ECHANTILLON, FIN_SLOT, INTER_SLOT, DONE);
+
+signal current_state : state_type;
+signal compteur      : integer range 0 to 63;
+signal current_bit   : integer range 0 to 8;   -- index du bit en cours (0 à 8)
+signal data_reg      : STD_LOGIC_VECTOR(8 downto 0);  -- registre interne de lecture
+
+begin
+
+    process(Reset_sync_clk100, clk100)
+    begin
+        if Reset_sync_clk100 = '1' then
+            current_state      <= IDLE;
+            compteur           <= 0;
+            current_bit        <= 0;
+            data_reg           <= (others => '0');
+            read_done          <= '0';
+            data_out           <= (others => '0');
+            onewire_out_clk100 <= '1';
+
+        elsif rising_edge(clk100) then
+            case current_state is
+
+                -- Attente du déclenchement
+                when IDLE =>
+                    compteur           <= 0;
+                    current_bit        <= 0;
+                    read_done          <= '0';
+                    onewire_out_clk100 <= '1';
+                    if enable_read = '1' then
+                        current_state <= INIT_SLOT;
+                    end if;
+
+                -- Initiation du slot : on tire le bus à '0' (~2 µs, req 0102)
+                when INIT_SLOT =>
+                    onewire_out_clk100 <= '0';
+                    if clken_1us = '1' then
+                        if compteur < 1 then
+                            compteur <= compteur + 1;
+                        else
+                            compteur      <= 0;
+                            current_state <= ATTENTE_ECHANTILLON;
+                        end if;
+                    end if;
+
+                -- On relâche le bus, on attend ~10 µs puis on échantillonne (req 0103)
+                -- Temps total depuis début slot : ~12 µs (< 15 µs max du DS18S20)
+                when ATTENTE_ECHANTILLON =>
+                    onewire_out_clk100 <= '1';
+                    if clken_1us = '1' then
+                        if compteur < 9 then
+                            compteur <= compteur + 1;
+                        else
+                            -- Échantillonnage : on stocke le bit dans le registre (LSB first)
+                            data_reg(current_bit) <= onewire_in_clk100;
+                            compteur              <= 0;
+                            current_state         <= FIN_SLOT;
+                        end if;
+                    end if;
+
+                -- On attend la fin du slot (~48 µs) pour respecter les 60 µs totaux (req 0100)
+                when FIN_SLOT =>
+                    onewire_out_clk100 <= '1';
+                    if clken_1us = '1' then
+                        if compteur < 47 then
+                            compteur <= compteur + 1;
+                        else
+                            compteur      <= 0;
+                            current_state <= INTER_SLOT;
+                        end if;
+                    end if;
+
+                -- Inter-slot : ~2 µs de repos entre deux bits (req 0101)
+                -- On décide ici si on enchaîne sur le bit suivant ou si c'est terminé
+                when INTER_SLOT =>
+                    onewire_out_clk100 <= '1';
+                    if clken_1us = '1' then
+                        if compteur < 1 then
+                            compteur <= compteur + 1;
+                        else
+                            compteur <= 0;
+                            if current_bit = 8 then
+                                -- Les 9 bits sont lus → on termine
+                                current_state <= DONE;
+                            else
+                                -- Bit suivant
+                                current_bit   <= current_bit + 1;
+                                current_state <= INIT_SLOT;
+                            end if;
+                        end if;
+                    end if;
+
+                -- Lecture terminée : on expose les données et on pulse read_done
+                when DONE =>
+                    data_out      <= data_reg;
+                    read_done     <= '1';
+                    current_state <= IDLE;
+
+                when others =>
+                    current_state <= IDLE;
+
+            end case;
+        end if;
+    end process;
+
+end Behavioral;
